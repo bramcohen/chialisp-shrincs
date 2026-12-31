@@ -23,17 +23,25 @@
   (defun nibble-sum (DATA I SUM)
     (if (= I 32) SUM (nibble-sum DATA (+ I 1) (+ SUM (nibble DATA I)))))
 
-  ; Complete a WOTS chain from the signature's digit through hash index 14.
-  (defun chain (SEED PREFIX KEYPAIR CHAIN STEP NODE)
-    (if (= STEP 15) NODE
-      (chain SEED PREFIX KEYPAIR CHAIN (+ STEP 1)
-        (thash SEED (address PREFIX KEYPAIR CHAIN STEP) NODE))))
-  (defun wots (SEED PREFIX KEYPAIR SIG DIGITS COUNT I TIPS)
-    (if (= I COUNT) TIPS
-      (wots SEED PREFIX KEYPAIR SIG DIGITS COUNT (+ I 1)
+  ; The address ends in a four-byte, big-endian step from 0 to 14.
+  ; BASE already contains the first three zero bytes. STEPS is the suffix
+  ; beginning at the WOTS digit. Digit 15 selects the empty suffix.
+  (defun chain (BASE STEPS . NODE)
+    (if STEPS
+      (chain BASE (substr STEPS 1) &rest
+        (substr (sha256 BASE (substr STEPS 0 1) NODE) 0 16))
+      NODE))
+  ; The two call sites select exactly 32 or 35 complete 16-byte nodes.
+  ; After I iterations, SIG starts at byte 16*I. I is at most 34 when
+  ; encoding the chain index. The 256 bias retains its zero octet.
+  (defun wots (BASE SIG DIGITS I . TIPS)
+    (if SIG
+      (wots BASE (substr SIG 16) DIGITS (+ I 1) &rest
         (concat TIPS
-          (chain SEED PREFIX KEYPAIR I (nibble DIGITS I)
-            (substr SIG (* I 16) (* (+ I 1) 16)))))))
+          (chain (concat BASE 0x000000 (substr (+ 256 I) 1) 0x000000)
+            (substr 0x000102030405060708090a0b0c0d0e (nibble DIGITS I))
+            &rest (substr SIG 0 16))))
+      TIPS))
 
   ; Merkle paths for stateless XMSS and FORS (the latter uses a global index).
   (defun merkle (SEED PREFIX KEYPAIR HEIGHT LIMIT INDEX AUTH NODE)
@@ -68,8 +76,8 @@
                           0x00000000 (substr SIG START (+ START 2))) 0 16)
           (if (= (nibble-sum DIGITS 0 0) 240)
             (assign
-              TIPS (wots SEED (prefix HEIGHT INDEX 16) 0
-                     (substr SIG (+ START 2) (+ START 514)) DIGITS 32 0 ())
+              TIPS (wots (concat SEED Z48 (prefix HEIGHT INDEX 16) 0x00000000)
+                     (substr SIG (+ START 2) (+ START 514)) DIGITS 0 &rest ())
               NODE (thash SEED (concat (prefix HEIGHT INDEX 17) Z12) TIPS)
               (fxmss-path SEED HEIGHT INDEX (substr SIG (+ START 514)) 0 NODE))
             (x)))
@@ -94,8 +102,8 @@
         CHECKSUM (- 480 (nibble-sum MSG 0 0))
         DIGITS (concat MSG (be (ash CHECKSUM 4) 2))
         START (* LAYER 704)
-        TIPS (wots SEED (prefix LAYER TREE 0) LEAF
-               (substr SIG START (+ START 560)) DIGITS 35 0 ())
+        TIPS (wots (concat SEED Z48 (prefix LAYER TREE 0) (be LEAF 4))
+               (substr SIG START (+ START 560)) DIGITS 0 &rest ())
         NODE (thash SEED (address (prefix LAYER TREE 1) LEAF 0 0) TIPS)
         ROOT (merkle SEED (prefix LAYER TREE 2) 0 0 9 LEAF
                (substr SIG (+ START 560) (+ START 704)) NODE)
